@@ -1,0 +1,40 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Uploads happen in the browser with the Firebase JS SDK so that a large
+    // file never has to pass through a Serverless function request body. The
+    // metadata document is written afterwards by a Server Action. That split is
+    // what these rules protect: the browser may only touch its own prefix, and
+    // it can never read anything outside it.
+
+    // Vault files: private to the owner.
+    match /owners/{uid}/{allPaths=**} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+
+      // 250 MB matches the cap in lib/validation/entities.ts. The limit lives
+      // here as well because the client-side check can be skipped entirely by
+      // anyone holding a valid token; the contentType is whatever the browser
+      // claims, so it is not treated as a trust boundary.
+      allow write: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 250 * 1024 * 1024;
+    }
+
+    // Portfolio imagery (project covers, profile photo) is the one category a
+    // visitor is allowed to fetch, because public pages render it. Writes stay
+    // owner-only. Anything that must not be public belongs under /owners/ and
+    // therefore cannot be reached here.
+    match /portfolio/{uid}/{allPaths=**} {
+      allow read: if true;
+      allow write, delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Anything else in the bucket is closed, including the root prefix and any
+    // path an older version of this file might have left readable.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

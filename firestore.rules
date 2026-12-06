@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// JOLAN.VAULT is a single-owner workspace.
+//
+// Every read the site performs for a visitor goes through the Firebase Admin SDK
+// in a Server Component, and the Admin SDK bypasses security rules entirely. So
+// these rules are not the main door — they are the door that exists if someone
+// puts the Firebase browser SDK against this database, or scripts a REST call
+// with a signed-in user's token. The job they have to do is narrow and absolute:
+//
+//   1. an anonymous caller can read and write nothing, including the contact
+//      inbox and the portfolio content, which have no public client path;
+//   2. an authenticated caller can only ever touch documents whose ownerId is
+//      their own uid, both when reading and when writing;
+//   3. nobody can move a document to another owner or claim one that is not
+//      theirs by editing the ownerId field.
+//
+// A single blanket rule covers all fourteen collections instead of fourteen
+// hand-written blocks: less to audit, and nothing new can be added later that is
+// accidentally wide open.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // request.auth.uid is minted by Firebase Authentication, so it cannot be
+    // forged by the client. ownerId is copied from it by the server at write
+    // time (see lib/data/firestore.ts).
+    function isOwnerOf(data) {
+      return request.auth != null
+        && request.auth.uid == data.ownerId;
+    }
+
+    // Documents whose id IS the uid (profiles, settings, siteContent) carry an
+    // ownerId too, so the same predicate covers them.
+    match /{collection}/{documentId} {
+      allow read: if isOwnerOf(resource.data);
+
+      // An id supplied by the client must still belong to the caller, which is
+      // what stops a signed-in user pre-assigning a document into someone else's
+      // workspace by choosing its id.
+      allow create: if isOwnerOf(request.resource.data);
+
+      // Both sides are checked: the stored document must be the caller's and the
+      // replacement must keep the same ownerId, so ownerId is immutable from the
+      // client and ownership cannot be transferred or stripped.
+      allow update: if isOwnerOf(resource.data) && isOwnerOf(request.resource.data);
+      allow delete: if isOwnerOf(resource.data);
+    }
+  }
+}
